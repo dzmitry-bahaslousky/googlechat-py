@@ -67,6 +67,8 @@ class FakeChat:
         self.xsrf = "token-1"
         self.at = "at-1"  # batchexecute token
         self.batch_replies: dict[str, object] = {}  # rpc id -> JSON value or callable(args)
+        self.attachment_links: dict[str, str] = {}  # attachment token -> download link
+        self.files: dict[str, bytes] = {}  # download link -> file contents
         self.signed_out = False  # /mole/world serves the sign-in page
         self.slept: list[float] = []
 
@@ -87,6 +89,20 @@ class FakeChat:
             return httpx.Response(200, text=mole_page(wiz), headers=extra)
         if path == "/_/DynamiteWebUi/data/batchexecute":
             return self._batch(request, extra)
+        if path == "/u/0/api/get_attachment_url":
+            params = dict(request.url.params)
+            self.calls.append(("get_attachment_url", params))
+            if forced := self._forced("get_attachment_url"):
+                return forced
+            url = self.attachment_links.get(params["attachment_token"])
+            if url is None:  # what Google answers for an unknown token
+                return httpx.Response(204, headers=extra)
+            return httpx.Response(200, text=")]}'\n" + json.dumps({"url": url}), headers=extra)
+        if request.url.host == "chat.usercontent.google.com":
+            self.calls.append(("download", str(request.url)))
+            if forced := self._forced("download"):
+                return forced
+            return httpx.Response(200, content=self.files[str(request.url)], headers=extra)
         method = path.removeprefix("/api/")
         decoded = REQUEST_TYPES[method]()
         decoded.ParseFromString(request.content)

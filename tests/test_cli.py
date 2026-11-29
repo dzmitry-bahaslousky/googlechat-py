@@ -12,7 +12,7 @@ from googlechat._proto import googlechat_pb2 as gc
 
 from .conftest import FakeChat, make_client
 from .test_api import (
-    DOC_ROW, LINK_ROW, T_US, list_messages_reply, make_msg, members_reply, panel, search_pages,
+    DOC_ROW, LINK, LINK_ROW, T_US, UPLOAD_ROW, list_messages_reply, make_msg, members_reply, panel, search_pages,
     sections_world, thread_of, unread_world,
 )
 
@@ -71,6 +71,33 @@ def test_files_lists_the_shared_panel(fake):
 
     r = gchat("files", "S1", "-n", "0")
     assert r.exit_code != 0 and "0" in r.output
+
+
+def test_download_saves_the_newest_upload_by_name(fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake.batch_replies["TBt4vb"] = panel([DOC_ROW, UPLOAD_ROW])
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"# Notes\n"
+
+    r = gchat("download", "S1", "notes.md")
+    assert r.exit_code == 0, r.output
+    assert (tmp_path / "notes.md").read_bytes() == b"# Notes\n"
+    assert "Saved notes.md (8 bytes)" in r.output
+
+    # Never overwrites: an existing file is an error, -o picks another path.
+    r = gchat("download", "S1", "notes.md")
+    assert r.exit_code != 0 and "already exists" in r.output
+    r = gchat("--json", "download", "S1", "notes.md", "-o", "copy.md")
+    assert json.loads(r.output) == {"path": "copy.md", "bytes": 8}
+
+
+def test_download_of_a_missing_name_looks_in_files_and_media(fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake.batch_replies["TBt4vb"] = panel([DOC_ROW])
+    r = gchat("download", "S1", "../../etc/passwd")
+    assert r.exit_code != 0 and "No uploaded file called" in r.output
+    assert [args[6] for args in fake.requests("TBt4vb")] == [[6], [5]]
+    assert not list(tmp_path.iterdir())
 
 def test_sections_text_and_unknown_name(fake):
     fake.replies["paginated_world"] = sections_world

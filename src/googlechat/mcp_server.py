@@ -12,11 +12,13 @@ from . import config, login
 from .client import GoogleChatClient
 from .exceptions import GoogleChatError, SessionExpiredError
 from .serialize import status_report, to_json
+from .types import Attachment
 
 # Write tools post, edit and delete as the user. Text the read tools return is
 # written by other people and could ask the agent to call them, so they are
 # only offered when the user turns them on.
 WRITE_ENV = "GCHAT_MCP_WRITE"
+MAX_ATTACHMENT_TEXT = 1_000_000  # bytes read_attachment returns at most
 
 _client: GoogleChatClient | None = None
 _in_flight: dict[GoogleChatClient, int] = {}  # tool calls running on each client
@@ -149,6 +151,24 @@ async def list_space_files(space_id: str, is_dm: bool | None = None, kind: str =
                                                        limit=limit))
 
 
+async def read_attachment(attachment_token: str, content_type: str | None = None) -> str:
+    """Read an uploaded text file (.md, .txt, .csv, code, ...) by the
+    attachment_token that read_messages, search_messages or list_space_files
+    give for it. Binary files (images, PDF, Office) are refused: the user can
+    save them with `gchat download`.
+    """
+    async def read(c: GoogleChatClient) -> dict:
+        data = await c.messages.download(Attachment(None, content_type, attachment_token))
+        if len(data) > MAX_ATTACHMENT_TEXT:
+            raise ValueError(f"File is {len(data)} bytes; this tool reads at most "
+                             f"{MAX_ATTACHMENT_TEXT}. Save it with `gchat download`.")
+        try:
+            return {"bytes": len(data), "text": data.decode("utf-8")}
+        except UnicodeDecodeError:
+            raise ValueError("Not a text file; save it with `gchat download`.") from None
+    return await _run(read)
+
+
 async def list_members(space_id: str, is_dm: bool | None = None, page_size: int = 50) -> str:
     """List members of a space or DM."""
     return await _run(lambda c: c.members.list(space_id, is_dm=is_dm, page_size=page_size))
@@ -265,7 +285,7 @@ async def sign_in() -> str:
 # ── Server ────────────────────────────────────────────────────────────────────
 
 READ_TOOLS = (list_spaces, list_unread, list_sections, read_messages, read_thread, search_messages,
-              list_space_files, list_members, get_user_status, sign_in)
+              list_space_files, read_attachment, list_members, get_user_status, sign_in)
 WRITE_TOOLS = (send_message, reply_message, edit_message, delete_message, create_dm,
                create_space, add_members, add_reaction, remove_reaction, set_typing, mark_as_read)
 

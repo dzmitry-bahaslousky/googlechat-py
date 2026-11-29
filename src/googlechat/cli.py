@@ -6,6 +6,7 @@ import sys
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import click
@@ -317,6 +318,35 @@ def files(ctx: click.Context, space: str, is_dm: bool | None, kind: str, limit: 
             who = i.sender.name or i.sender.id or "?"
             _echo(f"{_time(i.create_time)}  {who}  {_item_line(i.item)}")
     emit(ctx, result, text)
+
+
+@main.command()
+@click.argument("space")
+@click.argument("name")
+@space_kind
+@click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path),
+              help="Where to save it. Default: NAME in the current folder.")
+@click.pass_context
+def download(ctx: click.Context, space: str, name: str, is_dm: bool | None,
+             output: Path | None) -> None:
+    """Save the newest file called NAME uploaded to SPACE (as `files` lists it)."""
+    # Only the last part of NAME: a file name chosen by whoever uploaded it
+    # must not pick a folder.
+    path = output or Path(Path(name).name)
+    if path.exists():
+        raise click.ClickException(f"{path} already exists; choose another with --output.")
+
+    async def go(c: GoogleChatClient, s: Space) -> bytes:
+        for kind in ("files", "media"):  # images and videos are listed under media
+            for i in await c.messages.list_shared(s.id, is_dm=s.is_dm, kind=kind, limit=1000):
+                if isinstance(i.item, Attachment) and i.item.filename == name:
+                    return await c.messages.download(i.item)
+        raise click.ClickException(f"No uploaded file called {name!r} in {_label(s)}.")
+    data = run_in(space, is_dm, go)
+    with path.open("xb") as f:  # "x": never overwrite a file made meanwhile
+        f.write(data)
+    emit(ctx, {"path": str(path), "bytes": len(data)},
+         lambda d: _echo(f"Saved {d['path']} ({d['bytes']} bytes)."))
 
 
 @main.command()

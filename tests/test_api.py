@@ -3,10 +3,12 @@ from datetime import datetime, timezone
 import pytest
 
 from googlechat import (
-    Attachment, DriveFile, GoogleChatError, Link, MembersNotAddedError, SpaceNotFoundError,
-    _messages,
+    Attachment, DriveFile, GoogleChatClient, GoogleChatError, Link, MembersNotAddedError,
+    SessionExpiredError, SpaceNotFoundError, _messages,
 )
 from googlechat._proto import googlechat_pb2 as gc
+
+from .conftest import COOKIES, fake_http
 
 # 2026-01-02T03:04:05Z in microseconds
 T_US = 1767323045_000000
@@ -624,6 +626,76 @@ async def test_list_shared_stops_at_limit(client, fake):
     assert len(items) == 2
     # Always a full page, so dropped duplicates can't turn into many tiny requests.
     assert [args[3] for args in fake.requests("TBt4vb")] == [40]
+
+
+# ── Downloads ─────────────────────────────────────────────────────────────────
+
+LINK = "https://chat.usercontent.google.com/download?attachment_token=x&authuser=0"
+NOTES = Attachment("notes.md", "text/markdown", "tok")
+
+
+@pytest.fixture
+def osid_client(fake):
+    """A client whose cookies include the two chat-only ones a browser holds."""
+    c = GoogleChatClient({**COOKIES, "OSID": "o", "__Secure-OSID": "so"}, http=fake_http(fake))
+    c._transport._sleep = fake.sleep
+    return c
+
+
+def cookie_names(request) -> set[str]:
+    return {c.split("=")[0].strip() for c in request.headers.get("cookie", "").split(";")}
+
+
+async def test_download_gets_the_link_then_the_file(osid_client, fake):
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"# Notes\n"
+
+    assert await osid_client.messages.download(NOTES) == b"# Notes\n"
+
+    [params] = fake.requests("get_attachment_url")
+    assert params == {"url_type": "DOWNLOAD_URL", "attachment_token": "tok",
+                      "content_type": "text/markdown", "allow_caching": "true",
+                      "no_redirect": "true"}
+    link_req, file_req = [r for r in fake.http_requests if r.url.path != "/mole/world"]
+    # With an Origin header the link page answers 204 (live 2026-11-29).
+    assert "origin" not in link_req.headers and "origin" not in file_req.headers
+    # The link page needs the chat-only cookies; the download host refuses them.
+    assert {"OSID", "__Secure-OSID", "SID"} <= cookie_names(link_req)
+    assert cookie_names(file_req) == {"SID", "SAPISID", "__Secure-1PSID"}
+
+
+async def test_download_of_an_unknown_token_says_so(client, fake):
+    with pytest.raises(GoogleChatError, match="No file for this attachment"):
+        await client.messages.download(NOTES)
+    assert not fake.requests("download")
+
+
+async def test_download_refuses_a_link_to_another_host(client, fake):
+    fake.attachment_links["tok"] = "https://evil.example/download?x=1"
+    with pytest.raises(GoogleChatError, match="unexpected download host"):
+        await client.messages.download(NOTES)
+    assert all(r.url.host != "evil.example" for r in fake.http_requests)
+
+
+async def test_download_retries_like_a_read(client, fake):
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"x"
+    fake.status_queue["get_attachment_url"] = [(503, {})]
+    fake.status_queue["download"] = [(503, {})]
+    assert await client.messages.download(NOTES) == b"x"
+    assert len(fake.requests("get_attachment_url")) == len(fake.requests("download")) == 2
+
+
+async def test_download_redirected_to_sign_in_means_the_session_expired(client, fake):
+    fake.status_queue["get_attachment_url"] = [
+        (302, {"location": "https://accounts.google.com/ServiceLogin"})]
+    with pytest.raises(SessionExpiredError):
+        await client.messages.download(NOTES)
+
+
+async def test_download_needs_a_token(client):
+    with pytest.raises(ValueError):
+        await client.messages.download(Attachment("a.md", None, None))
 
 
 async def test_list_shared_empty_chat(client, fake):

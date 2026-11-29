@@ -69,6 +69,13 @@ MAX_RETRY_WAIT = 30.0  # seconds; a longer Retry-After is capped
 # reload every cookie is sent to all of .google.com.
 _CHAT_COOKIE_DOMAINS = frozenset({".google.com", "google.com", "chat.google.com",
                                   ".chat.google.com"})
+# Uploaded files: this page answers with a link to the file (verified live 2026-11-29).
+_ATTACHMENT_URL_PATH = "/u/0/api/get_attachment_url"
+# The only host a download link may point to; cookies go to no other.
+DOWNLOAD_HOST = "chat.usercontent.google.com"
+# A browser keeps these on chat.google.com. The download host refuses (403) a
+# request that carries both, but the link page needs them (live 2026-11-29).
+_CHAT_ONLY_COOKIES = frozenset({"OSID", "__Secure-OSID"})
 
 
 class AlreadyPosted(Exception):
@@ -144,6 +151,22 @@ def _batch_reply(rpc_id: str, body: str) -> Any:
             f"{rpc_id}: unreadable batchexecute reply; Google changed it? ({type(e).__name__})"
         ) from None
     raise GoogleChatError(f"{rpc_id}: no result in the batchexecute reply; Google changed it?")
+
+
+def _download_link(body: bytes) -> str:
+    """The file link in a get_attachment_url reply: ")]}'" then {"url": ...}."""
+    if not body:  # 204: Google has no file for this token
+        raise GoogleChatError("No file for this attachment token: deleted, or not yours to see?")
+    try:
+        url = json.loads(body.decode().split("\n", 1)[1])["url"]
+        parsed = httpx.URL(url)
+    except (ValueError, IndexError, KeyError, TypeError, httpx.InvalidURL) as e:
+        raise GoogleChatError(
+            f"get_attachment_url: unreadable reply; Google changed it? ({type(e).__name__})"
+        ) from None
+    if parsed.scheme != "https" or parsed.host != DOWNLOAD_HOST:
+        raise GoogleChatError(f"get_attachment_url: unexpected download host {parsed.host!r}")
+    return url
 
 
 def _network_error(method: str, e: httpx.TransportError, retried: bool) -> NetworkError:
@@ -264,6 +287,44 @@ class Transport:
 
         r = await self._send(rpc_id, once, retryable=True)
         return _batch_reply(rpc_id, self._check(rpc_id, r).decode())
+
+    async def download(self, attachment_token: str, content_type: str | None = None) -> bytes:
+        """The bytes of an uploaded file, as the web UI's download button gets them.
+
+        1. GET the link page with the token; it answers ")]}'" then {"url": ...}.
+           It needs every cookie, and answers 204 (nothing) if the request has
+           an Origin header, which every other call sends.
+        2. GET that link (only on DOWNLOAD_HOST) without the chat-only cookies.
+
+        Both only read, so both are retried like reads.
+        """
+        params = {"url_type": "DOWNLOAD_URL", "attachment_token": attachment_token,
+                  "allow_caching": "true", "no_redirect": "true"}
+        if content_type:
+            params["content_type"] = content_type
+        r = await self._send("get_attachment_url", lambda: self._get_once(
+            self._http.build_request("GET", BASE_URL + _ATTACHMENT_URL_PATH, params=params)),
+            retryable=True)
+        url = _download_link(self._check("get_attachment_url", r))
+
+        def file_request() -> httpx.Request:
+            request = self._http.build_request("GET", url)
+            request.headers["Cookie"] = "; ".join(
+                f"{c.name}={c.value}" for c in self._http.cookies.jar
+                if c.domain in (".google.com", "google.com") and c.name not in _CHAT_ONLY_COOKIES)
+            return request
+        r = await self._send("download", lambda: self._get_once(file_request()), retryable=True)
+        return self._check("download", r)
+
+    async def _get_once(self, request: httpx.Request) -> tuple[httpx.Response, str]:
+        """Send one GET without the Origin header and without following redirects:
+        a redirect here is to the sign-in page."""
+        request.headers.pop("Origin", None)
+        r = await self._http.send(request, follow_redirects=False)
+        self._sync_cookies()
+        if r.is_redirect:
+            raise SessionExpiredError("Session rejected; run `gchat login`.")
+        return r, ""  # no XSRF token: a 400 is just sent once more
 
     async def _send(self, method: str, once: Callable[[], Awaitable[tuple[httpx.Response, str]]],
                     *, retryable: bool) -> httpx.Response:

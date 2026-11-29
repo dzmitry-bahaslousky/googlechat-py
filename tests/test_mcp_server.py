@@ -9,10 +9,10 @@ from googlechat import mcp_server
 from googlechat.serialize import to_jsonable
 from googlechat._proto import googlechat_pb2 as gc
 
-from .test_api import DOC_ROW, panel, sections_world, unread_world
+from .test_api import DOC_ROW, LINK, panel, sections_world, unread_world
 
 READ_TOOLS = {
-    "list_spaces", "list_unread", "list_sections", "read_messages", "search_messages", "list_space_files", "list_members",
+    "list_spaces", "list_unread", "list_sections", "read_messages", "search_messages", "list_space_files", "read_attachment", "list_members",
     "get_user_status", "read_thread", "sign_in",
 }
 WRITE_TOOLS = {
@@ -160,3 +160,22 @@ async def test_list_space_files_tool(use_client, fake):
     assert item["type"] == "drive_file" and item["title"] == "Plan"
     assert item["sender"] == {"id": "u2", "is_bot": False} and item["message_id"] == "M1"
     assert fake.requests("TBt4vb")[0][3] == 40
+
+
+async def test_read_attachment_returns_a_text_file(use_client, fake):
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = "# План\n".encode()
+    result = await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+    assert tool_json(result) == {"bytes": 11, "text": "# План\n"}  # Cyrillic: 2 bytes each
+    assert "content_type" not in fake.requests("get_attachment_url")[0]
+
+
+async def test_read_attachment_refuses_binary_and_big_files(use_client, fake, monkeypatch):
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"\x89PNG\r\n\x1a\n\xff"
+    with pytest.raises(Exception, match="Not a text file"):
+        await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+    monkeypatch.setattr(mcp_server, "MAX_ATTACHMENT_TEXT", 3)
+    fake.files[LINK] = b"abcd"
+    with pytest.raises(Exception, match="at most 3"):
+        await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})

@@ -10,7 +10,7 @@ from ._proto import googlechat_pb2 as gc
 from ._spaces import SpacesAPI
 from ._transport import AlreadyPosted, Transport
 from ._users import UsersAPI
-from .types import Message, SentMessage, SharedItem
+from .types import Attachment, Message, SentMessage, SharedItem
 
 
 _NEWEST = 2**53 - 1  # list_messages "older than" bound meaning "the newest"
@@ -191,6 +191,13 @@ class MessagesAPI:
         items = items[:limit]
         await self._users.fill_names(i.sender for i in items)
         return items
+
+    async def download(self, attachment: Attachment) -> bytes:
+        """The contents of an uploaded file (from a message's `attachments` or a
+        Shared panel item). Drive files are not uploads: open them in Drive."""
+        if not attachment.attachment_token:
+            raise ValueError("this attachment has no token to download it by")
+        return await self._t.download(attachment.attachment_token, attachment.content_type)
 
     async def send(self, space_id: str, text: str, *, is_dm: bool | None = None) -> SentMessage:
         """Post `text` as a new thread. Posts as you."""
