@@ -6,7 +6,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 
 from . import config, login
 from .client import GoogleChatClient
@@ -19,6 +19,10 @@ from .types import Attachment
 # only offered when the user turns them on.
 WRITE_ENV = "GCHAT_MCP_WRITE"
 MAX_ATTACHMENT_TEXT = 1_000_000  # bytes read_attachment returns at most
+MAX_IMAGE = 5 * 1024 * 1024 * 3 // 4  # Claude refuses images over 5 MiB once base64-encoded
+# The image formats Claude can view, by their first bytes.
+IMAGE_FORMATS = {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpeg", b"GIF87a": "gif",
+                 b"GIF89a": "gif"}
 
 _client: GoogleChatClient | None = None
 _in_flight: dict[GoogleChatClient, int] = {}  # tool calls running on each client
@@ -51,8 +55,9 @@ async def _drop_client() -> None:
         await old.aclose()
 
 
-async def _run(fn, reply: dict | None = None) -> str:
-    """Call fn(client) and return its result, or `reply` if given, as JSON text.
+async def _run(fn, reply: dict | None = None) -> str | Image:
+    """Call fn(client) and return its result, or `reply` if given, as JSON text
+    (an Image is returned as is).
 
     After the session expires, the next call reloads cookies from disk (e.g.
     after `googlechat-mcp login` in a terminal).
@@ -72,6 +77,8 @@ async def _run(fn, reply: dict | None = None) -> str:
             if client in _retired:
                 _retired.discard(client)
                 await client.aclose()
+    if isinstance(result, Image):
+        return result
     return to_json(result if reply is None else reply)
 
 
@@ -151,14 +158,26 @@ async def list_space_files(space_id: str, is_dm: bool | None = None, kind: str =
                                                        limit=limit))
 
 
-async def read_attachment(attachment_token: str, content_type: str | None = None) -> str:
-    """Read an uploaded text file (.md, .txt, .csv, code, ...) by the
-    attachment_token that read_messages, search_messages or list_space_files
-    give for it. Binary files (images, PDF, Office) are refused: the user can
-    save them with `gchat download`.
+def _image_format(data: bytes) -> str | None:
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return next((f for magic, f in IMAGE_FORMATS.items() if data.startswith(magic)), None)
+
+
+async def read_attachment(attachment_token: str, content_type: str | None = None) -> str | Image:
+    """Read an uploaded text file (.md, .txt, .csv, code, ...) or view an
+    uploaded image (PNG, JPEG, GIF, WebP) by the attachment_token that
+    read_messages, search_messages or list_space_files give for it. Other
+    binary files (PDF, Office, ...) are refused: the user can save them with
+    `gchat download`.
     """
-    async def read(c: GoogleChatClient) -> dict:
+    async def read(c: GoogleChatClient) -> dict | Image:
         data = await c.messages.download(Attachment(None, content_type, attachment_token))
+        if fmt := _image_format(data):
+            if len(data) > MAX_IMAGE:
+                raise ValueError(f"Image is {len(data)} bytes; this tool shows at most "
+                                 f"{MAX_IMAGE}. Save it with `gchat download`.")
+            return Image(data=data, format=fmt)
         if len(data) > MAX_ATTACHMENT_TEXT:
             raise ValueError(f"File is {len(data)} bytes; this tool reads at most "
                              f"{MAX_ATTACHMENT_TEXT}. Save it with `gchat download`.")
@@ -297,7 +316,8 @@ def build_server(allow_writes: bool) -> FastMCP:
             f"them on by setting {WRITE_ENV}=1 for this server.")
     server = FastMCP("googlechat-mcp", instructions=note)
     for tool in READ_TOOLS + (WRITE_TOOLS if allow_writes else ()):
-        server.add_tool(tool)
+        # An image is not JSON, so read_attachment has no output schema.
+        server.add_tool(tool, structured_output=False if tool is read_attachment else None)
     return server
 
 

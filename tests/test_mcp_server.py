@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 from datetime import datetime, timezone
 
@@ -170,9 +171,24 @@ async def test_read_attachment_returns_a_text_file(use_client, fake):
     assert "content_type" not in fake.requests("get_attachment_url")[0]
 
 
+async def test_read_attachment_shows_an_image(use_client, fake, monkeypatch):
+    fake.attachment_links["tok"] = LINK
+    png = b"\x89PNG\r\n\x1a\n\xff"
+    fake.files[LINK] = png
+    content = await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+    assert [(c.type, c.mimeType, base64.b64decode(c.data)) for c in content] == [
+        ("image", "image/png", png)]
+    fake.files[LINK] = b"RIFF\0\0\0\0WEBPVP8 "
+    content = await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+    assert content[0].mimeType == "image/webp"
+    monkeypatch.setattr(mcp_server, "MAX_IMAGE", 3)
+    with pytest.raises(Exception, match="at most 3"):
+        await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+
+
 async def test_read_attachment_refuses_binary_and_big_files(use_client, fake, monkeypatch):
     fake.attachment_links["tok"] = LINK
-    fake.files[LINK] = b"\x89PNG\r\n\x1a\n\xff"
+    fake.files[LINK] = b"PK\x03\x04\xff"  # a .docx (zip)
     with pytest.raises(Exception, match="Not a text file"):
         await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
     monkeypatch.setattr(mcp_server, "MAX_ATTACHMENT_TEXT", 3)
