@@ -206,18 +206,28 @@ async def get_user_status(user_ids: list[str]) -> str:
 # ── Write (posts as the signed-in user; only with GCHAT_MCP_WRITE=1) ─────────
 
 async def send_message(space_id: str, text: str, is_dm: bool | None = None) -> str:
-    """Send a message as a new thread in a space or DM. Posts as the user."""
+    """Send a message as a new thread in a space or DM. Posts as the user.
+
+    Formatting (Google Chat markup, not Markdown): *bold*, _italic_, ~strike~,
+    `code`, ```code block```, lines starting with "- " become a bulleted list.
+    Mention someone with <users/USER_ID> (numeric id from list_members), everyone
+    with <users/all>. No headings, tables or [text](url) links: paste URLs as is.
+    """
     return await _run(lambda c: c.messages.send(space_id, text, is_dm=is_dm))
 
 
 async def reply_message(space_id: str, thread_id: str, text: str, is_dm: bool | None = None) -> str:
-    """Reply in an existing thread (thread_id from read_messages). Posts as the user."""
+    """Reply in an existing thread (thread_id from read_messages). Posts as the user.
+
+    Formatting and mentions as in send_message.
+    """
     return await _run(lambda c: c.messages.reply(space_id, thread_id, text, is_dm=is_dm))
 
 
 async def edit_message(space_id: str, thread_id: str, message_id: str, text: str,
                        is_dm: bool | None = None) -> str:
-    """Replace the whole text of one of the user's own messages (formatting is not kept)."""
+    """Replace the whole text of one of the user's own messages. The old formatting
+    is not kept: write the full new text with formatting as in send_message."""
     return await _run(lambda c: c.messages.edit(space_id, thread_id, message_id, text,
                                                 is_dm=is_dm))
 

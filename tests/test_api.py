@@ -826,3 +826,23 @@ async def test_unknown_space_without_is_dm(client, fake):
     with pytest.raises(SpaceNotFoundError):
         await client.spaces.mark_read("X1")
     assert not fake.requests("mark_group_readstate")
+
+
+async def test_send_rewrites_markdown_and_mentions(client, fake):
+    fake.replies["create_topic"] = gc.CreateTopicResponse()
+    fake.replies["get_members"] = members_reply
+
+    await client.messages.send("D1", "**Hi** <users/22>", is_dm=True)
+
+    req = fake.requests("create_topic")[0]
+    assert req.text_body == "*Hi* @Name 22"
+    (mention,) = req.annotations
+    assert (mention.start_index, mention.length, mention.user_mention_metadata.id.id) == (
+        5, 8, "22")
+
+
+async def test_mentioning_an_unknown_user_sends_nothing(client, fake):
+    fake.replies["get_members"] = gc.GetMembersResponse()
+    with pytest.raises(ValueError, match="404"):
+        await client.messages.reply("S1", "T1", "hey <users/404>")
+    assert fake.requests("create_message") == []

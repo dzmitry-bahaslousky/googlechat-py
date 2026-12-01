@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 
 from . import _convert
+from ._format import format_text
 from ._proto import googlechat_pb2 as gc
 from ._spaces import SpacesAPI
 from ._transport import AlreadyPosted, Transport
@@ -199,12 +200,24 @@ class MessagesAPI:
             raise ValueError("this attachment has no token to download it by")
         return await self._t.download(attachment.attachment_token, attachment.content_type)
 
+    async def _fill_text(self, req, text: str) -> None:
+        """Set the request's text and annotations from `text`'s markup (see
+        `_format`). Mentioned users must exist: their names go in the text."""
+        ids = format_text(text).user_ids
+        names = {u: user.name for u, user in (await self._users.get(ids)).items() if user.name}
+        if unknown := ids - names.keys():
+            raise ValueError(f"unknown user id(s) to mention: {', '.join(sorted(unknown))}")
+        formatted = format_text(text, names)
+        req.text_body = formatted.text
+        req.annotations.extend(formatted.annotations)
+
     async def send(self, space_id: str, text: str, *, is_dm: bool | None = None) -> SentMessage:
-        """Post `text` as a new thread. Posts as you."""
+        """Post `text` as a new thread. Posts as you. `text` may use Google
+        Chat markup (*bold*, _italic_, `code`, <users/ID> mentions; see `_format`)."""
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.CreateTopicRequest()
         req.group_id.CopyFrom(_convert.group_id(space_id, is_dm))
-        req.text_body = text
+        await self._fill_text(req, text)
         req.local_id = _local_id()
         try:
             resp = await self._t.call("create_topic", req, gc.CreateTopicResponse)
@@ -218,11 +231,11 @@ class MessagesAPI:
 
     async def reply(self, space_id: str, thread_id: str, text: str, *,
                     is_dm: bool | None = None) -> SentMessage:
-        """Post `text` as a reply in a thread. Posts as you."""
+        """Post `text` as a reply in a thread. Posts as you. Markup as in `send`."""
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.CreateMessageRequest()
         req.parent_id.topic_id.CopyFrom(_convert.topic_id(space_id, thread_id, is_dm))
-        req.text_body = text
+        await self._fill_text(req, text)
         req.local_id = _local_id()
         try:
             resp = await self._t.call("create_message", req, gc.CreateMessageResponse)
@@ -235,11 +248,11 @@ class MessagesAPI:
 
     async def edit(self, space_id: str, thread_id: str, message_id: str, text: str, *,
                    is_dm: bool | None = None) -> SentMessage:
-        """Replace the whole text of one of your own messages."""
+        """Replace the whole text of one of your own messages. Markup as in `send`."""
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.EditMessageRequest()
         _convert.fill_message_id(req.id, space_id, thread_id, message_id, is_dm)
-        req.text_body = text
+        await self._fill_text(req, text)
         resp = await self._t.call("edit_message", req, gc.EditMessageResponse)
         has = resp.HasField("message")
         return SentMessage(
