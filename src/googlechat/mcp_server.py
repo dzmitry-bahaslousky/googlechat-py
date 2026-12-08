@@ -211,7 +211,8 @@ async def send_message(space_id: str, text: str, is_dm: bool | None = None) -> s
     Formatting (Google Chat markup, not Markdown): *bold*, _italic_, ~strike~,
     `code`, ```code block```, lines starting with "- " become a bulleted list.
     Mention someone with <users/USER_ID> (numeric id from list_members), everyone
-    with <users/all>. No headings, tables or [text](url) links: paste URLs as is.
+    with <users/all>. Link text to a URL with [text](https://url), or paste the
+    URL as is. No headings or tables.
     """
     return await _run(lambda c: c.messages.send(space_id, text, is_dm=is_dm))
 

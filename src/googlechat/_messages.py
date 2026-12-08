@@ -213,7 +213,8 @@ class MessagesAPI:
 
     async def send(self, space_id: str, text: str, *, is_dm: bool | None = None) -> SentMessage:
         """Post `text` as a new thread. Posts as you. `text` may use Google
-        Chat markup (*bold*, _italic_, `code`, <users/ID> mentions; see `_format`)."""
+        Chat markup (*bold*, _italic_, `code`, [text](https://url) links,
+        <users/ID> mentions; see `_format`)."""
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.CreateTopicRequest()
         req.group_id.CopyFrom(_convert.group_id(space_id, is_dm))

@@ -458,8 +458,8 @@ async def _ask_change(c: GoogleChatClient, s: Space, thread: str, message: str,
 def send(ctx: click.Context, space: str, text: str, is_dm: bool | None, yes: bool) -> None:
     """Post TEXT as a new thread in SPACE (TEXT `-` reads stdin).
 
-    TEXT may use *bold*, _italic_, ~strike~, `code`, "- " list lines and
-    <users/ID> mentions (also in reply and edit).
+    TEXT may use *bold*, _italic_, ~strike~, `code`, "- " list lines,
+    [text](https://url) links and <users/ID> mentions (also in reply and edit).
     """
     text = _text_arg(text)
 
