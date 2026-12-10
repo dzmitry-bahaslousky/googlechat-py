@@ -116,6 +116,26 @@ def test_download_of_a_google_doc_says_to_open_it_in_drive(fake, tmp_path, monke
     assert not fake.requests("drive_download")
 
 
+def test_download_from_a_thread_finds_voice_messages(fake, tmp_path, monkeypatch):
+    # Voice messages are uploads the Shared panel does not list (live
+    # 2026-12-10), so --thread looks in that thread's messages instead.
+    monkeypatch.chdir(tmp_path)
+    thread = thread_of(2)
+    meta = thread[1].annotations.add(type=gc.UPLOAD_METADATA).upload_metadata
+    meta.content_name, meta.content_type, meta.attachment_token = "voice.m4a", "audio/mpeg", "tok"
+    fake.replies["list_messages"] = list_messages_reply(thread)
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"audio"
+
+    r = gchat("download", "S1", "voice.m4a", "--thread", "T1")
+    assert r.exit_code == 0, r.output
+    assert (tmp_path / "voice.m4a").read_bytes() == b"audio"
+    assert not fake.requests("TBt4vb")
+
+    r = gchat("download", "S1", "other.m4a", "--thread", "T1", "-o", "x")
+    assert r.exit_code != 0 and "No uploaded file called 'other.m4a' in thread T1" in r.output
+
+
 def test_sections_text_and_unknown_name(fake):
     fake.replies["paginated_world"] = sections_world
     r = gchat("sections")

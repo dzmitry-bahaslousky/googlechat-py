@@ -326,9 +326,11 @@ def files(ctx: click.Context, space: str, is_dm: bool | None, kind: str, limit: 
 @space_kind
 @click.option("--output", "-o", type=click.Path(dir_okay=False, path_type=Path),
               help="Where to save it. Default: NAME in the current folder.")
+@click.option("--thread", help="Look in this thread's messages instead (as `thread` "
+              "lists them): needed for voice messages, which `files` does not list.")
 @click.pass_context
 def download(ctx: click.Context, space: str, name: str, is_dm: bool | None,
-             output: Path | None) -> None:
+             output: Path | None, thread: str | None) -> None:
     """Save the newest file called NAME shared in SPACE (as `files` lists it):
     an upload or a Drive file (not a Google Doc, Sheet or Slide)."""
     # Only the last part of NAME: a file name chosen by whoever uploaded it
@@ -338,6 +340,13 @@ def download(ctx: click.Context, space: str, name: str, is_dm: bool | None,
         raise click.ClickException(f"{path} already exists; choose another with --output.")
 
     async def go(c: GoogleChatClient, s: Space) -> bytes:
+        if thread:
+            for m in reversed(await c.messages.list_thread(s.id, thread, is_dm=s.is_dm)):
+                for a in m.attachments:
+                    if a.filename == name:
+                        return await c.messages.download(a)
+            raise click.ClickException(
+                f"No uploaded file called {name!r} in thread {thread} of {_label(s)}.")
         for kind in ("files", "media"):  # images and videos are listed under media
             for i in await c.messages.list_shared(s.id, is_dm=s.is_dm, kind=kind, limit=1000):
                 if ((isinstance(i.item, Attachment) and i.item.filename == name)
