@@ -13,7 +13,7 @@ from googlechat._proto import googlechat_pb2 as gc
 from .test_api import DOC_ROW, LINK, panel, sections_world, unread_world
 
 READ_TOOLS = {
-    "list_spaces", "list_unread", "list_sections", "read_messages", "search_messages", "list_space_files", "read_attachment", "list_members",
+    "list_spaces", "list_unread", "list_sections", "read_messages", "search_messages", "list_space_files", "read_attachment", "save_file", "list_members",
     "get_user_status", "read_thread", "sign_in",
 }
 WRITE_TOOLS = {
@@ -195,3 +195,38 @@ async def test_read_attachment_refuses_binary_and_big_files(use_client, fake, mo
     fake.files[LINK] = b"abcd"
     with pytest.raises(Exception, match="at most 3"):
         await mcp_server.mcp.call_tool("read_attachment", {"attachment_token": "tok"})
+
+
+@pytest.fixture
+def downloads(tmp_path, monkeypatch):
+    monkeypatch.setenv("GCHAT_DOWNLOAD_DIR", str(tmp_path / "dl"))
+    return tmp_path / "dl"
+
+
+async def test_save_file_saves_a_drive_file_into_the_download_folder(use_client, fake, downloads):
+    fake.drive_files["zip1"] = b"PK\x03\x04"
+    fake.drive_too_big.add("zip1")
+    result = await mcp_server.mcp.call_tool("save_file", {"filename": "run.zip", "drive_id": "zip1"})
+    path = downloads / "run.zip"
+    assert tool_json(result) == {"path": str(path), "bytes": 4}
+    assert path.read_bytes() == b"PK\x03\x04"
+    # Never overwrites.
+    with pytest.raises(Exception, match="already exists"):
+        await mcp_server.mcp.call_tool("save_file", {"filename": "run.zip", "drive_id": "zip1"})
+
+
+async def test_save_file_saves_an_upload_and_keeps_only_the_name(use_client, fake, downloads):
+    fake.attachment_links["tok"] = LINK
+    fake.files[LINK] = b"# Notes\n"
+    await mcp_server.mcp.call_tool(
+        "save_file", {"filename": "../../.zshrc/notes.md", "attachment_token": "tok"})
+    assert [p.name for p in downloads.iterdir()] == ["notes.md"]
+
+
+async def test_save_file_needs_one_source_and_a_real_name(use_client, fake, downloads):
+    for args in ({"filename": "a"}, {"filename": "a", "drive_id": "x", "attachment_token": "t"}):
+        with pytest.raises(Exception, match="exactly one"):
+            await mcp_server.mcp.call_tool("save_file", args)
+    with pytest.raises(Exception, match="Not a file name"):
+        await mcp_server.mcp.call_tool("save_file", {"filename": "..", "drive_id": "x"})
+    assert not fake.requests("drive_download") and not downloads.exists()

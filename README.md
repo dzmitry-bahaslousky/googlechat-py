@@ -40,7 +40,7 @@ Chrome opens chat.google.com. Sign in as usual; the window closes by itself. Run
 claude mcp add --scope user googlechat -- googlechat-mcp
 ```
 
-Claude can then list chats (including which have unread messages), and read and search messages. That's all by default.
+Claude can then list chats (including which have unread messages), read and search messages, and save files shared in them (uploads and Drive files, such as zips) to your Downloads folder. That's all by default.
 
 To also let Claude send, reply, react, edit or delete your own messages, and create spaces and add people to them, turn on write tools:
 
@@ -61,6 +61,7 @@ gchat thread SPACE_ID THREAD_ID       # one whole thread
 gchat search "release"                # search all chats
 gchat send SPACE_ID "Hello"           # asks before posting
 gchat reply SPACE_ID THREAD_ID "On it"
+gchat download SPACE_ID run.zip       # save a file shared in a chat (upload or Drive file)
 gchat members SPACE_ID                # people in a chat, with their numeric user ids
 gchat create-space "Project X" 1178…  # new space; add people by user id
 gchat create-space "Client" --external # space that people outside your organization may join
@@ -97,6 +98,7 @@ Available: `chat.spaces`, `chat.messages`, `chat.members`, `chat.reactions`, `ch
 | `GCHAT_COOKIES` | `$GCHAT_CONFIG_DIR/cookies.json` |
 | `GCHAT_PROFILE` | `$GCHAT_CONFIG_DIR/browser-profile` |
 | `GCHAT_MCP_WRITE` | off; `1` turns on the MCP server's write tools |
+| `GCHAT_DOWNLOAD_DIR` | `~/Downloads`; the only folder the MCP server saves files to |
 
 ## Troubleshooting
 

@@ -544,6 +544,11 @@ UPLOAD_ROW = shared_row(
      ["tok", None, "notes.md", "text/markdown", [10, 20], "notes.md123", None, 1, None, None,
       None, [3], "1700000000000001"], None, None, None, None, None, None, None, None,
      "AATUf-y", 1], "M2", 1_600_000_000_000_000, sender="u3")
+ZIP_ROW = shared_row(
+    [3, 0, 0, ["zip1", "run.zip", None, "application/x-zip-compressed", False, True,
+               None, None, True, None, None, [], "example.com"],
+     None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+     "AATUf-z", 3], "M4", 1_700_000_000_000_001)
 LINK_ROW = shared_row(
     [1, 0, 0, None, None, None,
      [None, None, None, None, None, None, [None, None, "https://example.com/a"], "example.com",
@@ -691,6 +696,58 @@ async def test_download_redirected_to_sign_in_means_the_session_expired(client, 
         (302, {"location": "https://accounts.google.com/ServiceLogin"})]
     with pytest.raises(SessionExpiredError):
         await client.messages.download(NOTES)
+
+
+ZIP = DriveFile("file", "run.zip", "zip1", "application/x-zip-compressed", None, True, True)
+
+
+async def test_drive_download_of_a_small_file_is_one_request(client, fake):
+    fake.drive_files["zip1"] = b"PK"
+    assert await client.messages.download(ZIP) == b"PK"
+    assert fake.requests("drive_download") == [{"id": "zip1", "export": "download"}]
+    [req] = [r for r in fake.http_requests if r.url.host == "drive.usercontent.google.com"]
+    assert "origin" not in req.headers and "referer" not in req.headers
+    assert {"SID", "__Secure-1PSID"} <= cookie_names(req)
+
+
+async def test_drive_download_of_a_big_file_sends_the_warning_form_back(client, fake):
+    fake.drive_files["zip1"] = b"PK"
+    fake.drive_too_big.add("zip1")
+    assert await client.messages.download(ZIP) == b"PK"
+    first, second = fake.requests("drive_download")
+    assert first == {"id": "zip1", "export": "download"}
+    assert second == {"id": "zip1", "export": "download", "authuser": "0", "confirm": "t",
+                      "uuid": "u-1", "at": "AT:1&2"}
+    # With a chat.google.com Referer, Drive answers the form with the page again.
+    assert not any("referer" in r.headers for r in fake.http_requests
+                   if r.url.host == "drive.usercontent.google.com")
+
+
+async def test_drive_download_of_an_unknown_file_says_so(client, fake):
+    with pytest.raises(GoogleChatError, match="No such Drive file"):
+        await client.messages.download(ZIP)
+
+
+async def test_drive_download_refuses_a_page_without_the_form(client, fake):
+    fake.drive_files["zip1"] = b"PK"
+    fake.drive_too_big.add("zip1")
+    fake.status_queue["drive_download"] = [(200, {"content-type": "text/html"})]
+    with pytest.raises(GoogleChatError, match="page instead of the file"):
+        await client.messages.download(ZIP)
+
+
+async def test_drive_download_refuses_google_docs_without_a_request(client, fake):
+    doc = DriveFile("doc", "Plan", "drv1", "application/vnd.google-apps.document", None, True, True)
+    with pytest.raises(ValueError, match="open it in Drive"):
+        await client.messages.download(doc)
+    assert not fake.requests("drive_download")
+
+
+async def test_drive_download_retries_like_a_read(client, fake):
+    fake.drive_files["zip1"] = b"PK"
+    fake.status_queue["drive_download"] = [(503, {})]
+    assert await client.messages.download(ZIP) == b"PK"
+    assert len(fake.requests("drive_download")) == 2
 
 
 async def test_download_needs_a_token(client):

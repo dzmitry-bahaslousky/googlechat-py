@@ -11,11 +11,12 @@ from ._proto import googlechat_pb2 as gc
 from ._spaces import SpacesAPI
 from ._transport import AlreadyPosted, Transport
 from ._users import UsersAPI
-from .types import Attachment, Message, SentMessage, SharedItem
+from .types import Attachment, DriveFile, Message, SentMessage, SharedItem
 
 
 _NEWEST = 2**53 - 1  # list_messages "older than" bound meaning "the newest"
 _THREAD_PAGE = 50
+_GOOGLE_APPS = "application/vnd.google-apps."  # Docs, Sheets, ...: no bytes to download
 _PARALLEL_CALLS = 5
 _MAX_SEARCH_PAGES = 20
 _SHARED_PAGE = 40  # what the web UI asks for
@@ -193,12 +194,20 @@ class MessagesAPI:
         await self._users.fill_names(i.sender for i in items)
         return items
 
-    async def download(self, attachment: Attachment) -> bytes:
-        """The contents of an uploaded file (from a message's `attachments` or a
-        Shared panel item). Drive files are not uploads: open them in Drive."""
-        if not attachment.attachment_token:
+    async def download(self, file: Attachment | DriveFile) -> bytes:
+        """The contents of an uploaded file or a Drive file (from a message's
+        `attachments` / `drive_files` or a Shared panel item). Google Docs,
+        Sheets and Slides have no file to download: open them in Drive."""
+        if isinstance(file, DriveFile):
+            if not file.drive_id:
+                raise ValueError("this Drive file has no id to download it by")
+            if (file.mimetype or "").startswith(_GOOGLE_APPS):
+                raise ValueError(f"{file.title or file.drive_id!r} is a Google {file.kind}, "
+                                 "not a file: open it in Drive")
+            return await self._t.download_drive(file.drive_id)
+        if not file.attachment_token:
             raise ValueError("this attachment has no token to download it by")
-        return await self._t.download(attachment.attachment_token, attachment.content_type)
+        return await self._t.download(file.attachment_token, file.content_type)
 
     async def _fill_text(self, req, text: str) -> None:
         """Set the request's text and annotations from `text`'s markup (see

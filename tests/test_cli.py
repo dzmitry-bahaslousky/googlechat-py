@@ -12,7 +12,7 @@ from googlechat._proto import googlechat_pb2 as gc
 
 from .conftest import FakeChat, make_client
 from .test_api import (
-    DOC_ROW, LINK, LINK_ROW, T_US, UPLOAD_ROW, list_messages_reply, make_msg, members_reply, panel, search_pages,
+    DOC_ROW, LINK, LINK_ROW, ZIP_ROW, T_US, UPLOAD_ROW, list_messages_reply, make_msg, members_reply, panel, search_pages,
     sections_world, thread_of, unread_world,
 )
 
@@ -95,9 +95,26 @@ def test_download_of_a_missing_name_looks_in_files_and_media(fake, tmp_path, mon
     monkeypatch.chdir(tmp_path)
     fake.batch_replies["TBt4vb"] = panel([DOC_ROW])
     r = gchat("download", "S1", "../../etc/passwd")
-    assert r.exit_code != 0 and "No uploaded file called" in r.output
+    assert r.exit_code != 0 and "No file called" in r.output
     assert [args[6] for args in fake.requests("TBt4vb")] == [[6], [5]]
     assert not list(tmp_path.iterdir())
+
+def test_download_saves_a_drive_file_by_title(fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake.batch_replies["TBt4vb"] = panel([ZIP_ROW, DOC_ROW])
+    fake.drive_files["zip1"] = b"PK\x03\x04"
+    r = gchat("download", "S1", "run.zip")
+    assert r.exit_code == 0, r.output
+    assert (tmp_path / "run.zip").read_bytes() == b"PK\x03\x04"
+
+
+def test_download_of_a_google_doc_says_to_open_it_in_drive(fake, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake.batch_replies["TBt4vb"] = panel([DOC_ROW])
+    r = gchat("download", "S1", "Plan")
+    assert r.exit_code != 0 and "open it in Drive" in r.output
+    assert not fake.requests("drive_download")
+
 
 def test_sections_text_and_unknown_name(fake):
     fake.replies["paginated_world"] = sections_world

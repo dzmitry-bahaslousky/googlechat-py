@@ -69,6 +69,8 @@ class FakeChat:
         self.batch_replies: dict[str, object] = {}  # rpc id -> JSON value or callable(args)
         self.attachment_links: dict[str, str] = {}  # attachment token -> download link
         self.files: dict[str, bytes] = {}  # download link -> file contents
+        self.drive_files: dict[str, bytes] = {}  # Drive file id -> contents
+        self.drive_too_big: set[str] = set()  # ids answered with the virus-scan page first
         self.signed_out = False  # /mole/world serves the sign-in page
         self.slept: list[float] = []
 
@@ -98,6 +100,8 @@ class FakeChat:
             if url is None:  # what Google answers for an unknown token
                 return httpx.Response(204, headers=extra)
             return httpx.Response(200, text=")]}'\n" + json.dumps({"url": url}), headers=extra)
+        if request.url.host == "drive.usercontent.google.com":
+            return self._drive(request, extra)
         if request.url.host == "chat.usercontent.google.com":
             self.calls.append(("download", str(request.url)))
             if forced := self._forced("download"):
@@ -115,6 +119,21 @@ class FakeChat:
         return httpx.Response(200, content=reply.SerializeToString() if reply else b"",
                               headers=extra)
 
+
+    def _drive(self, request: httpx.Request, extra: list) -> httpx.Response:
+        """Drive's download URL, like the live one: 404 for an unknown id; a
+        too-big file needs the virus-scan page's hidden fields sent back."""
+        params = dict(request.url.params)
+        self.calls.append(("drive_download", params))
+        if forced := self._forced("drive_download"):
+            return forced
+        file_id = params["id"]
+        if file_id not in self.drive_files:
+            return httpx.Response(404, html="<title>Error 404 (Not Found)!!1</title>", headers=extra)
+        if file_id in self.drive_too_big and params.get("uuid") != "u-1":
+            return httpx.Response(200, html=drive_warning_page(file_id), headers=extra)
+        return httpx.Response(200, content=self.drive_files[file_id], headers=[
+            *extra, ("content-type", "application/octet-stream")])
 
     def _batch(self, request: httpx.Request, extra: list) -> httpx.Response:
         """batchexecute: one RPC per request. Records (rpc id, decoded args);
@@ -160,3 +179,18 @@ def make_client(fake: FakeChat, **kwargs) -> GoogleChatClient:
 async def client(fake: FakeChat):
     async with make_client(fake) as c:
         yield c
+
+
+def drive_warning_page(file_id: str) -> str:
+    """Drive's "can't scan this file for viruses" page, trimmed from a live one."""
+    return (
+        '<!DOCTYPE html><html><head><title>Google Drive - Virus scan warning</title></head>'
+        '<body><p class="uc-warning-caption">Google Drive can\'t scan this file for viruses.</p>'
+        '<form id="download-form" action="https://drive.usercontent.google.com/download" '
+        'method="get"><input type="submit" id="uc-download-link" value="Download anyway"/>'
+        f'<input type="hidden" name="id" value="{file_id}">'
+        '<input type="hidden" name="export" value="download">'
+        '<input type="hidden" name="authuser" value="0">'
+        '<input type="hidden" name="confirm" value="t">'
+        '<input type="hidden" name="uuid" value="u-1">'
+        '<input type="hidden" name="at" value="AT:1&amp;2"></form></body></html>')

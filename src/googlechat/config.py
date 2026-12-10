@@ -18,3 +18,8 @@ def default_profile_dir() -> Path:
 
 def profile_dir() -> Path:
     return Path(os.environ.get("GCHAT_PROFILE", default_profile_dir()))
+
+
+def download_dir() -> Path:
+    """Where the MCP server saves files (it writes nowhere else)."""
+    return Path(os.environ.get("GCHAT_DOWNLOAD_DIR", Path.home() / "Downloads"))

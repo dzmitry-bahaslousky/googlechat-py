@@ -329,7 +329,8 @@ def files(ctx: click.Context, space: str, is_dm: bool | None, kind: str, limit: 
 @click.pass_context
 def download(ctx: click.Context, space: str, name: str, is_dm: bool | None,
              output: Path | None) -> None:
-    """Save the newest file called NAME uploaded to SPACE (as `files` lists it)."""
+    """Save the newest file called NAME shared in SPACE (as `files` lists it):
+    an upload or a Drive file (not a Google Doc, Sheet or Slide)."""
     # Only the last part of NAME: a file name chosen by whoever uploaded it
     # must not pick a folder.
     path = output or Path(Path(name).name)
@@ -339,9 +340,13 @@ def download(ctx: click.Context, space: str, name: str, is_dm: bool | None,
     async def go(c: GoogleChatClient, s: Space) -> bytes:
         for kind in ("files", "media"):  # images and videos are listed under media
             for i in await c.messages.list_shared(s.id, is_dm=s.is_dm, kind=kind, limit=1000):
-                if isinstance(i.item, Attachment) and i.item.filename == name:
-                    return await c.messages.download(i.item)
-        raise click.ClickException(f"No uploaded file called {name!r} in {_label(s)}.")
+                if ((isinstance(i.item, Attachment) and i.item.filename == name)
+                        or (isinstance(i.item, DriveFile) and i.item.title == name)):
+                    try:
+                        return await c.messages.download(i.item)
+                    except ValueError as e:  # a Google Doc: nothing to download
+                        raise click.ClickException(str(e)) from None
+        raise click.ClickException(f"No file called {name!r} in {_label(s)}.")
     data = run_in(space, is_dm, go)
     with path.open("xb") as f:  # "x": never overwrite a file made meanwhile
         f.write(data)

@@ -2,9 +2,11 @@
 and the web UI's JSON batchexecute calls."""
 
 import asyncio
+import html
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -76,6 +78,12 @@ DOWNLOAD_HOST = "chat.usercontent.google.com"
 # A browser keeps these on chat.google.com. The download host refuses (403) a
 # request that carries both, but the link page needs them (live 2026-11-29).
 _CHAT_ONLY_COOKIES = frozenset({"OSID", "__Secure-OSID"})
+# Drive files linked in a chat. Files too big to virus-scan get an HTML page
+# whose form ("Download anyway") must be sent back with its hidden fields
+# (uuid, at, confirm); confirm=t alone gets the page again (live 2026-12-10).
+DRIVE_DOWNLOAD_URL = "https://drive.usercontent.google.com/download"
+_DRIVE_FORM = re.compile(r'<form id="download-form" action="([^"]*)" method="get">(.*?)</form>', re.S)
+_HIDDEN_INPUT = re.compile(r'<input type="hidden" name="([^"]+)" value="([^"]*)"')
 
 
 class AlreadyPosted(Exception):
@@ -315,6 +323,46 @@ class Transport:
             return request
         r = await self._send("download", lambda: self._get_once(file_request()), retryable=True)
         return self._check("download", r)
+
+    async def download_drive(self, file_id: str) -> bytes:
+        """The bytes of a Drive file (not a Google Doc/Sheet/Slide), as Drive's
+        download button gets them. A 404 means no such file, no access, or a
+        Google Doc, which has no bytes to download (live 2026-12-10).
+
+        1. GET the download URL. A small file comes back as is.
+        2. A big one gets a "can't scan for viruses" page instead: send its
+           form's hidden fields back to the same URL to get the file.
+
+        Neither request carries Origin or Referer. Both only read, so both are
+        retried like reads.
+        """
+        def get(params: dict[str, str]) -> Callable[[], Awaitable[tuple[httpx.Response, str]]]:
+            def once() -> Awaitable[tuple[httpx.Response, str]]:
+                request = self._http.build_request("GET", DRIVE_DOWNLOAD_URL, params=params)
+                # With our chat.google.com Referer, step 2 gets the page again
+                # instead of the file (live 2026-12-10).
+                request.headers.pop("Referer", None)
+                return self._get_once(request)
+            return once
+        r = await self._send("drive_download", get({"id": file_id, "export": "download"}),
+                             retryable=True)
+        if r.status_code == 404:
+            raise GoogleChatError("No such Drive file to download: deleted, not yours to see, "
+                                  "or a Google Doc/Sheet/Slide (open those in Drive)?")
+        body = self._check("drive_download", r)
+        if not r.headers.get("content-type", "").startswith("text/html"):
+            return body
+        form = _DRIVE_FORM.search(r.text)
+        if not form or html.unescape(form[1]) != DRIVE_DOWNLOAD_URL:
+            raise GoogleChatError("Drive sent a page instead of the file; Google changed it?")
+        params = {k: html.unescape(v) for k, v in _HIDDEN_INPUT.findall(form[2])}
+        if params.get("id") != file_id:
+            raise GoogleChatError("Drive's download page is for another file; Google changed it?")
+        r = await self._send("drive_download", get(params), retryable=True)
+        body = self._check("drive_download", r)
+        if r.headers.get("content-type", "").startswith("text/html"):
+            raise GoogleChatError("Drive sent a page again instead of the file; Google changed it?")
+        return body
 
     async def _get_once(self, request: httpx.Request) -> tuple[httpx.Response, str]:
         """Send one GET without the Origin header and without following redirects:

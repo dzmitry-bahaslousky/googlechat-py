@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP, Image
 
@@ -12,7 +13,7 @@ from . import config, login
 from .client import GoogleChatClient
 from .exceptions import GoogleChatError, SessionExpiredError
 from .serialize import status_report, to_json
-from .types import Attachment
+from .types import Attachment, DriveFile
 
 # Write tools post, edit and delete as the user. Text the read tools return is
 # written by other people and could ask the agent to call them, so they are
@@ -168,24 +169,54 @@ async def read_attachment(attachment_token: str, content_type: str | None = None
     """Read an uploaded text file (.md, .txt, .csv, code, ...) or view an
     uploaded image (PNG, JPEG, GIF, WebP) by the attachment_token that
     read_messages, search_messages or list_space_files give for it. Other
-    binary files (PDF, Office, ...) are refused: the user can save them with
-    `gchat download`.
+    binary files (PDF, Office, zip, ...) are refused: save them with
+    save_file.
     """
     async def read(c: GoogleChatClient) -> dict | Image:
         data = await c.messages.download(Attachment(None, content_type, attachment_token))
         if fmt := _image_format(data):
             if len(data) > MAX_IMAGE:
                 raise ValueError(f"Image is {len(data)} bytes; this tool shows at most "
-                                 f"{MAX_IMAGE}. Save it with `gchat download`.")
+                                 f"{MAX_IMAGE}. Save it with save_file.")
             return Image(data=data, format=fmt)
         if len(data) > MAX_ATTACHMENT_TEXT:
             raise ValueError(f"File is {len(data)} bytes; this tool reads at most "
-                             f"{MAX_ATTACHMENT_TEXT}. Save it with `gchat download`.")
+                             f"{MAX_ATTACHMENT_TEXT}. Save it with save_file.")
         try:
             return {"bytes": len(data), "text": data.decode("utf-8")}
         except UnicodeDecodeError:
-            raise ValueError("Not a text file; save it with `gchat download`.") from None
+            raise ValueError("Not a text file; save it with save_file.") from None
     return await _run(read)
+
+
+async def save_file(filename: str, attachment_token: str | None = None,
+                    drive_id: str | None = None) -> str:
+    """Save an uploaded file (by attachment_token) or a Drive file (by drive_id;
+    not a Google Doc, Sheet or Slide), any type or size, e.g. a .zip, to the
+    user's downloads folder as `filename`. Tokens, ids and file names come from
+    read_messages, read_thread, search_messages or list_space_files. Never
+    overwrites: if the name is taken, pick another. Returns the saved path.
+    """
+    if (attachment_token is None) == (drive_id is None):
+        raise ValueError("Give exactly one of attachment_token and drive_id.")
+    # Only the last part of the name: a name written by whoever shared the file
+    # must not pick a folder.
+    name = Path(filename).name
+    if name in ("", ".", ".."):
+        raise ValueError(f"Not a file name: {filename!r}.")
+    path = config.download_dir() / name
+    if path.exists():
+        raise ValueError(f"{path} already exists; choose another filename.")
+    file = (DriveFile("file", name, drive_id, None, None, True, False) if drive_id
+            else Attachment(name, None, attachment_token))
+
+    async def save(c: GoogleChatClient) -> dict:
+        data = await c.messages.download(file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as f:  # "x": never overwrite a file made meanwhile
+            f.write(data)
+        return {"path": str(path), "bytes": len(data)}
+    return await _run(save)
 
 
 async def list_members(space_id: str, is_dm: bool | None = None, page_size: int = 50) -> str:
@@ -315,7 +346,7 @@ async def sign_in() -> str:
 # ── Server ────────────────────────────────────────────────────────────────────
 
 READ_TOOLS = (list_spaces, list_unread, list_sections, read_messages, read_thread, search_messages,
-              list_space_files, read_attachment, list_members, get_user_status, sign_in)
+              list_space_files, read_attachment, save_file, list_members, get_user_status, sign_in)
 WRITE_TOOLS = (send_message, reply_message, edit_message, delete_message, create_dm,
                create_space, add_members, add_reaction, remove_reaction, set_typing, mark_as_read)
 
