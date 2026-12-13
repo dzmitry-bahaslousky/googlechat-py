@@ -422,3 +422,40 @@ def test_logout_keeps_a_profile_it_did_not_create(config_dir, tmp_path, monkeypa
     assert r.exit_code == 0 and "Left" in r.output
     assert (chrome / "Default" / "Bookmarks").read_text() == "keep me"
     assert not (config_dir / "cookies.json").exists()
+
+
+def _fail_headless_refresh(monkeypatch, opened: list):
+    def capture(out_path, profile_dir, *, headless, timeout):
+        opened.append(headless)
+        raise login_flow.LoginError("Timed out waiting for Google Chat sign-in.")
+    monkeypatch.setattr(login_flow, "capture_cookies", capture)
+
+
+def test_login_without_a_screen_explains_copying_the_cookies(config_dir, monkeypatch):
+    monkeypatch.setattr(login_flow.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    opened = []
+    _fail_headless_refresh(monkeypatch, opened)
+
+    r = gchat("login")
+    assert r.exit_code != 0
+    assert "no screen" in r.output and str(config_dir / "cookies.json") in r.output
+    assert opened == [True]  # tried the silent refresh, never a window
+
+
+@pytest.mark.parametrize("platform,env", [("linux", {"DISPLAY": ":0"}),
+                                          ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
+                                          ("darwin", {})])
+def test_login_with_a_screen_still_opens_a_window(config_dir, monkeypatch, platform, env):
+    monkeypatch.setattr(login_flow.sys, "platform", platform)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    opened = []
+    _fail_headless_refresh(monkeypatch, opened)
+
+    r = gchat("login")
+    assert r.exit_code != 0 and "no screen" not in r.output
+    assert opened == [True, False]

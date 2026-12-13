@@ -4,7 +4,9 @@ A dedicated Chrome profile keeps the Google login, so later refreshes can run
 headless with no window. Cookie values are written to a 0600 file and never
 printed or logged.
 """
+import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -94,14 +96,36 @@ def _read_cookies(profile_dir: Path, *, headless: bool, timeout: int) -> list[di
     return cookies
 
 
+def has_display() -> bool:
+    """False on a Linux machine with no screen (e.g. a server over SSH), where
+    a Chrome window cannot open. macOS and Windows always have one."""
+    if not sys.platform.startswith("linux"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def no_display_message(out_path: Path) -> str:
+    return (
+        "Cannot open a Chrome window: this machine has no screen. "
+        "Sign in on a computer with a screen (`googlechat-mcp login`), then copy "
+        f"its cookies file to {out_path} here, e.g. with scp. The file gives full "
+        "access to your Google account: copy it only over SSH, never through a chat. "
+        "If the file is already here, the session has expired: copy a fresh one."
+    )
+
+
 def sign_in(out_path: Path, profile_dir: Path, *, interactive_timeout: int = 600) -> dict:
     """Refresh cookies silently if the saved profile is still logged in,
-    otherwise open a visible Chrome window for the user to sign in."""
+    otherwise open a visible Chrome window for the user to sign in.
+
+    On a machine with no screen there is no window to open: raises LoginError
+    explaining how to copy the cookies file from another computer instead."""
     try:
         names = capture_cookies(out_path, profile_dir, headless=True, timeout=25)
         return {"signed_in": True, "mode": "headless refresh", "cookies": len(names)}
     except LoginError:
-        pass
+        if not has_display():
+            raise LoginError(no_display_message(out_path)) from None
     names = capture_cookies(out_path, profile_dir, headless=False, timeout=interactive_timeout)
     return {"signed_in": True, "mode": "interactive", "cookies": len(names)}
 

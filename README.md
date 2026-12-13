@@ -34,6 +34,24 @@ googlechat-mcp login
 
 Chrome opens chat.google.com. Sign in as usual; the window closes by itself. Run the same command again when the session expires — it first tries to refresh silently. `googlechat-mcp logout` removes the saved login.
 
+### Sign in on a server
+
+A server with no screen cannot open the Chrome window, and Google may ask for your password or 2FA there. Sign in on a computer with a screen and copy the saved login over:
+
+1. On your computer, run `googlechat-mcp login`.
+2. Copy the cookies file to the server:
+
+   > ⚠️ This file gives full access to your Google account. Copy it only over SSH; never send it through a chat or email.
+
+   ```bash
+   ssh my-server 'mkdir -p -m 700 ~/.config/googlechat-mcp'
+   scp ~/.config/googlechat-mcp/cookies.json my-server:~/.config/googlechat-mcp/
+   ```
+
+3. On the server, check it: `gchat check`.
+
+The server keeps the file up to date as Google rotates cookies. When the session expires, repeat these steps. Run on a server, `login` says this instead of trying to open a window.
+
 ## Use with Claude Code
 
 ```bash
