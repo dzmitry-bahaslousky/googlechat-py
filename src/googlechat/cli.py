@@ -79,6 +79,10 @@ space_kind = click.option(
     "--dm/--space", "is_dm", default=None,
     help="Say whether SPACE is a DM or a named space. Omitted: looked up in your chat list.",
 )
+file_option = click.option(
+    "--file", "-f", "files", multiple=True,
+    type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path),
+    help="Attach this file (repeat for more). TEXT may then be \"\".")
 yes_option = click.option("--yes", "-y", is_flag=True, help="Don't ask for confirmation.")
 
 
@@ -458,6 +462,11 @@ def print_sent(r) -> None:
         click.echo(f"Sent: thread {r.thread_id} message {r.id}")
 
 
+def _with_files(files: tuple[Path, ...]) -> str:
+    """The files to attach, for the confirmation prompt."""
+    return "".join(f"With file: {f} ({f.stat().st_size} bytes)\n" for f in files)
+
+
 async def _ask_change(c: GoogleChatClient, s: Space, thread: str, message: str,
                       action: str) -> str:
     return f"Message {message} in {_label(s)}:\n  {await describe(c, s, thread, message)}\n{action}"
@@ -467,9 +476,11 @@ async def _ask_change(c: GoogleChatClient, s: Space, thread: str, message: str,
 @click.argument("space")
 @click.argument("text")
 @space_kind
+@file_option
 @yes_option
 @click.pass_context
-def send(ctx: click.Context, space: str, text: str, is_dm: bool | None, yes: bool) -> None:
+def send(ctx: click.Context, space: str, text: str, is_dm: bool | None,
+         files: tuple[Path, ...], yes: bool) -> None:
     """Post TEXT as a new thread in SPACE (TEXT `-` reads stdin).
 
     TEXT may use *bold*, _italic_, ~strike~, `code`, "- " list lines,
@@ -477,8 +488,9 @@ def send(ctx: click.Context, space: str, text: str, is_dm: bool | None, yes: boo
     """
     text = _text_arg(text)
 
-    result = run_in(space, is_dm, lambda c, s: c.messages.send(s.id, text, is_dm=s.is_dm),
-                    ask=lambda c, s: f"Send to {_label(s)}:\n{text}\n", yes=yes)
+    result = run_in(space, is_dm,
+                    lambda c, s: c.messages.send(s.id, text, is_dm=s.is_dm, files=files),
+                    ask=lambda c, s: f"Send to {_label(s)}:\n{text}\n{_with_files(files)}", yes=yes)
     emit(ctx, result, print_sent)
 
 
@@ -487,15 +499,18 @@ def send(ctx: click.Context, space: str, text: str, is_dm: bool | None, yes: boo
 @click.argument("thread")
 @click.argument("text")
 @space_kind
+@file_option
 @yes_option
 @click.pass_context
 def reply(ctx: click.Context, space: str, thread: str, text: str, is_dm: bool | None,
-          yes: bool) -> None:
+          files: tuple[Path, ...], yes: bool) -> None:
     """Post TEXT as a reply in THREAD of SPACE (TEXT `-` reads stdin)."""
     text = _text_arg(text)
 
-    result = run_in(space, is_dm, lambda c, s: c.messages.reply(s.id, thread, text, is_dm=s.is_dm),
-                    ask=lambda c, s: f"Reply in {_label(s)}, thread {thread}:\n{text}\n", yes=yes)
+    result = run_in(space, is_dm,
+                    lambda c, s: c.messages.reply(s.id, thread, text, is_dm=s.is_dm, files=files),
+                    ask=lambda c, s: (f"Reply in {_label(s)}, thread {thread}:\n{text}\n"
+                                      f"{_with_files(files)}"), yes=yes)
     emit(ctx, result, print_sent)
 
 

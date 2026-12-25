@@ -60,13 +60,13 @@ claude mcp add --scope user googlechat -- googlechat-mcp
 
 Claude can then list chats (including which have unread messages), read and search messages, and save files shared in them (uploads and Drive files, such as zips) to your Downloads folder. That's all by default.
 
-To also let Claude send, reply, react, edit or delete your own messages, and create spaces and add people to them, turn on write tools:
+To also let Claude send and reply (with files from your computer), react, edit or delete your own messages, and create spaces and add people to them, turn on write tools:
 
 ```bash
 claude mcp add --scope user -e GCHAT_MCP_WRITE=1 googlechat -- googlechat-mcp
 ```
 
-> ⚠️ Messages Claude reads are written by other people. A message can try to trick Claude into posting or deleting something as you, adding someone to a space, or creating a space open to outsiders (which can't be undone). With write tools on, keep Claude Code's approval prompts on for them.
+> ⚠️ Messages Claude reads are written by other people. A message can try to trick Claude into posting or deleting something as you, sending a file from your computer, adding someone to a space, or creating a space open to outsiders (which can't be undone). With write tools on, keep Claude Code's approval prompts on for them.
 
 ## Use from the command line
 
@@ -79,6 +79,7 @@ gchat thread SPACE_ID THREAD_ID       # one whole thread
 gchat search "release"                # search all chats
 gchat send SPACE_ID "Hello"           # asks before posting
 gchat reply SPACE_ID THREAD_ID "On it"
+gchat send SPACE_ID "The spec" --file spec.md   # attach a file (also in reply)
 gchat download SPACE_ID run.zip       # save a file shared in a chat (upload or Drive file)
 gchat members SPACE_ID                # people in a chat, with their numeric user ids
 gchat create-space "Project X" 1178…  # new space; add people by user id

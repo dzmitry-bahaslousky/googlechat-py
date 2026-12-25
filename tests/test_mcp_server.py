@@ -82,6 +82,35 @@ async def test_reply_tool_maps_arguments(use_client, fake):
     assert req.parent_id.topic_id.group_id.dm_id.dm_id == "D1"
 
 
+async def test_send_and_reply_tools_attach_files(use_client, fake, tmp_path):
+    fake.replies["create_topic"] = gc.CreateTopicResponse()
+    fake.replies["create_message"] = gc.CreateMessageResponse()
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec")
+    args = {"space_id": "S1", "text": "hi", "files": [str(spec)]}
+    await writable.call_tool("send_message", args)
+    await writable.call_tool("reply_message", {**args, "thread_id": "T1"})
+    assert [data for _, _, data in fake.uploads] == [b"# Spec"] * 2
+    assert len(fake.requests("create_topic")[0].annotations) == 1
+    assert len(fake.requests("create_message")[0].annotations) == 1
+
+
+async def test_send_tool_refuses_the_saved_login_and_relative_paths(
+        use_client, fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("GCHAT_CONFIG_DIR", str(tmp_path / "config"))
+    (tmp_path / "config").mkdir()
+    cookies = tmp_path / "config" / "cookies.json"
+    cookies.write_text("{}")
+    link = tmp_path / "notes.txt"
+    link.symlink_to(cookies)
+    for path, why in ((cookies, "saved Google login"), (link, "saved Google login"),
+                      ("spec.md", "full path")):
+        with pytest.raises(Exception, match=why):
+            await writable.call_tool(
+                "send_message", {"space_id": "S1", "text": "hi", "files": [str(path)]})
+    assert fake.calls == []
+
+
 async def test_auth_failure_drops_client(use_client, fake):
     fake.status["paginated_world"] = 401
     with pytest.raises(SessionExpiredError):

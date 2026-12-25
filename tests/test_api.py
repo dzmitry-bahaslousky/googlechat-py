@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
 
+import httpx
 import pytest
 
 from googlechat import (
-    Attachment, DriveFile, GoogleChatClient, GoogleChatError, Link, MembersNotAddedError,
+    APIError, Attachment, DriveFile, GoogleChatClient, GoogleChatError, Link, MembersNotAddedError,
     SessionExpiredError, SpaceNotFoundError, _messages,
 )
 from googlechat._proto import googlechat_pb2 as gc
@@ -903,3 +904,98 @@ async def test_mentioning_an_unknown_user_sends_nothing(client, fake):
     with pytest.raises(ValueError, match="404"):
         await client.messages.reply("S1", "T1", "hey <users/404>")
     assert fake.requests("create_message") == []
+
+
+# ── Sending files ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def spec(tmp_path):
+    path = tmp_path / "spec.md"
+    path.write_bytes("# Spec\r\nпривет\n".encode())
+    return path
+
+
+async def test_send_with_a_file_is_one_message_with_text_and_file(client, fake, spec):
+    fake.replies["create_topic"] = gc.CreateTopicResponse()
+
+    await client.messages.send("S1", "Spec приложил", files=[spec])
+
+    assert fake.uploads == [("spec.md", {"group_id": "S1"}, spec.read_bytes())]
+    (req,) = fake.requests("create_topic")
+    (ann,) = req.annotations
+    assert req.text_body == "Spec приложил"
+    assert (ann.type, ann.chip_render_type) == (gc.UPLOAD_METADATA, gc.Annotation.RENDER)
+    meta = ann.upload_metadata
+    assert (meta.attachment_token, meta.content_name, meta.content_type) == (
+        "tok-spec.md", "spec.md", "text/markdown")
+    assert meta.SerializeToString().endswith(b"\xb0\x01\x02")  # unknown fields go back untouched
+    (start,), (put,) = fake.requests("upload_start"), fake.requests("upload_put")
+    assert start["x-goog-upload-content-length"] == str(len(spec.read_bytes()))
+    assert start["x-framework-xsrf-token"] == put["x-framework-xsrf-token"] == "token-1"
+    assert (put["x-goog-upload-command"], put["x-goog-upload-offset"]) == ("upload, finalize", "0")
+
+
+async def test_reply_with_files_keeps_mentions_and_order(client, fake, spec):
+    fake.replies["create_message"] = gc.CreateMessageResponse()
+    fake.replies["get_members"] = members_reply
+    other = spec.with_name("Отчёт.tar.gz")
+    other.write_bytes(b"\x1f\x8b\x00")
+
+    await client.messages.reply("D1", "T1", "<users/22>", files=[spec, str(other)])
+
+    assert [(n, p) for n, p, _ in fake.uploads] == [
+        (n, {"group_id": "D1", "topic_id": "T1"}) for n in ("spec.md", "Отчёт.tar.gz")]
+    mention, first, second = fake.requests("create_message")[0].annotations
+    assert mention.type == gc.USER_MENTION
+    assert first.upload_metadata.content_name == "spec.md"
+    assert second.upload_metadata.content_type == "application/octet-stream"
+
+
+async def test_a_bad_file_sends_and_uploads_nothing(client, fake, spec, monkeypatch):
+    empty = spec.with_name("empty.txt")
+    empty.touch()
+    for bad, why in ((spec.with_name("no.md"), "no such file"), (spec.parent, "no such file"),
+                     (empty, "is empty")):
+        with pytest.raises(GoogleChatError, match=f"message not sent.*{why}"):
+            await client.messages.send("S1", "hi", files=[spec, bad])
+    monkeypatch.setattr(_messages, "_MAX_UPLOAD", 3)
+    with pytest.raises(GoogleChatError, match="200 MB"):
+        await client.messages.reply("S1", "T1", "hi", files=[spec])
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("step", ["upload_start", "upload_put"])
+async def test_a_failed_upload_sends_nothing(client, fake, spec, step):
+    fake.status[step] = 413
+    with pytest.raises(APIError, match="message not sent: upload of 'spec.md'"):
+        await client.messages.send("S1", "hi", files=[spec])
+    assert len(fake.requests(step)) == 1 and not fake.requests("create_topic")
+
+
+async def test_upload_retries_from_the_start_and_posts_once(client, fake, spec):
+    fake.status_queue["upload_put"] = [(503, {})]
+    fake.status_queue["create_topic"] = [(503, {})]
+    fake.replies["create_topic"] = gc.CreateTopicResponse()
+
+    await client.messages.send("S1", "hi", files=[spec])
+
+    assert len(fake.requests("upload_start")) == 2 and len(fake.uploads) == 1
+    first, second = fake.requests("create_topic")  # the retry repeats the same message
+    assert first == second
+
+
+async def test_upload_refuses_a_link_to_another_host(client, fake, spec):
+    fake.upload_link = "https://evil.example.com/up"
+    with pytest.raises(GoogleChatError, match="unexpected upload host"):
+        await client.messages.send("S1", "hi", files=[spec])
+    assert not fake.requests("upload_put") and not fake.requests("create_topic")
+
+
+@pytest.mark.parametrize("body", [b"", b"<html>sign in</html>", b"AAAA"])
+async def test_an_unreadable_upload_reply_sends_nothing(client, fake, spec, monkeypatch, body):
+    real = fake._upload
+    monkeypatch.setattr(fake, "_upload", lambda r, extra: (
+        httpx.Response(200, content=body) if r.method == "PUT" else real(r, extra)))
+    with pytest.raises(GoogleChatError, match="unreadable upload reply"):
+        await client.messages.send("S1", "hi", files=[spec])
+    assert not fake.requests("create_topic")

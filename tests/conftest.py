@@ -1,5 +1,6 @@
 """Offline test harness: a fake chat.google.com behind httpx.MockTransport."""
 
+import base64
 import json
 from collections.abc import Callable
 from urllib.parse import parse_qs
@@ -71,6 +72,8 @@ class FakeChat:
         self.files: dict[str, bytes] = {}  # download link -> file contents
         self.drive_files: dict[str, bytes] = {}  # Drive file id -> contents
         self.drive_too_big: set[str] = set()  # ids answered with the virus-scan page first
+        self.uploads: list[tuple[str, dict, bytes]] = []  # (file name, start's params, contents)
+        self.upload_link = "https://chat.google.com/uploads?upload_id=u1"
         self.signed_out = False  # /mole/world serves the sign-in page
         self.slept: list[float] = []
 
@@ -107,6 +110,8 @@ class FakeChat:
             if forced := self._forced("download"):
                 return forced
             return httpx.Response(200, content=self.files[str(request.url)], headers=extra)
+        if path == "/uploads":
+            return self._upload(request, extra)
         method = path.removeprefix("/api/")
         decoded = REQUEST_TYPES[method]()
         decoded.ParseFromString(request.content)
@@ -134,6 +139,28 @@ class FakeChat:
             return httpx.Response(200, html=drive_warning_page(file_id), headers=extra)
         return httpx.Response(200, content=self.drive_files[file_id], headers=[
             *extra, ("content-type", "application/octet-stream")])
+
+    def _upload(self, request: httpx.Request, extra: list) -> httpx.Response:
+        """File upload: "start" gives the link, "upload, finalize" takes the bytes
+        and answers a base64 UploadMetadata (as the clients we took it from read it)."""
+        h = request.headers
+        start = h["x-goog-upload-command"] == "start"
+        step = "upload_start" if start else "upload_put"
+        name = dict(h.raw).get(b"X-Goog-Upload-File-Name", b"").decode()
+        self.calls.append((step, h))
+        if forced := self._forced(step):
+            return forced
+        if start:
+            self._started = (name, dict(request.url.params), h["x-goog-upload-content-type"])
+            return httpx.Response(200, headers=[*extra, ("x-goog-upload-status", "active"),
+                                                ("x-goog-upload-url", self.upload_link)])
+        name, params, content_type = self._started
+        self.uploads.append((name, params, request.content))
+        meta = gc.UploadMetadata(attachment_token=f"tok-{name}", content_name=name,
+                                 content_type=content_type)
+        # Field 22, not in our schema: it must come back with the message.
+        return httpx.Response(200, headers=extra, content=base64.b64encode(
+            meta.SerializeToString() + b"\xb0\x01\x02"))
 
     def _batch(self, request: httpx.Request, extra: list) -> httpx.Response:
         """batchexecute: one RPC per request. Records (rpc id, decoded args);
