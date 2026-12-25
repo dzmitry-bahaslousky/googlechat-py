@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 import time
+import unicodedata
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
 
 from . import _convert
 from ._format import format_text
@@ -11,6 +15,7 @@ from ._proto import googlechat_pb2 as gc
 from ._spaces import SpacesAPI
 from ._transport import AlreadyPosted, Transport
 from ._users import UsersAPI
+from .exceptions import GoogleChatError
 from .types import Attachment, DriveFile, Message, SentMessage, SharedItem
 
 
@@ -18,6 +23,7 @@ _NEWEST = 2**53 - 1  # list_messages "older than" bound meaning "the newest"
 _THREAD_PAGE = 50
 _GOOGLE_APPS = "application/vnd.google-apps."  # Docs, Sheets, ...: no bytes to download
 _PARALLEL_CALLS = 5
+_MAX_UPLOAD = 200 * 1024 * 1024  # Google Chat takes files up to 200 MB
 _MAX_SEARCH_PAGES = 20
 _SHARED_PAGE = 40  # what the web UI asks for
 _MAX_SHARED_PAGES = 25
@@ -38,6 +44,27 @@ def _local_id() -> str:
     """Client-made message id. Google refuses a second message with the same
     one (409), so it must be unique per message: time plus randomness."""
     return f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:12]}"
+
+
+def _read_file(file: str | Path) -> tuple[str, str, bytes]:
+    """(name, content type, contents) of a file to send."""
+    path = Path(file)
+    name = path.name.strip()
+    try:
+        if not path.is_file():
+            raise GoogleChatError(f"message not sent: no such file: {path}")
+        if any(unicodedata.category(c) == "Cc" for c in name):  # the name goes in a header
+            raise GoogleChatError(f"message not sent: control character in file name {name!r}")
+        if path.stat().st_size > _MAX_UPLOAD:
+            raise GoogleChatError(f"message not sent: {path} is over Google Chat's 200 MB limit")
+        data = path.read_bytes()
+    except OSError as e:
+        raise GoogleChatError(f"message not sent: cannot read {path} ({e.strerror})") from e
+    if not data:
+        raise GoogleChatError(f"message not sent: {path} is empty")
+    kind, encoding = mimetypes.guess_type(name)
+    # "x.tar.gz" is guessed as a tar with an encoding: the type of what is inside.
+    return name, kind if kind and not encoding else "application/octet-stream", data
 
 
 class MessagesAPI:
@@ -220,14 +247,29 @@ class MessagesAPI:
         req.text_body = formatted.text
         req.annotations.extend(formatted.annotations)
 
-    async def send(self, space_id: str, text: str, *, is_dm: bool | None = None) -> SentMessage:
+    async def _upload(self, req, contents: list[tuple[str, str, bytes]], space_id: str,
+                      thread_id: str | None = None) -> None:
+        """Upload files and attach them to a send request."""
+        for name, content_type, data in contents:
+            meta = await self._t.upload(name, content_type, data, group_id=space_id,
+                                        topic_id=thread_id)
+            req.annotations.add(type=gc.UPLOAD_METADATA, upload_metadata=meta,
+                                chip_render_type=gc.Annotation.RENDER)
+
+    async def send(self, space_id: str, text: str, *, is_dm: bool | None = None,
+                   files: Sequence[str | Path] = ()) -> SentMessage:
         """Post `text` as a new thread. Posts as you. `text` may use Google
         Chat markup (*bold*, _italic_, `code`, [text](https://url) links,
-        <users/ID> mentions; see `_format`)."""
+        <users/ID> mentions; see `_format`).
+
+        `files` are paths of files to attach to the message (`text` may then be
+        empty). If any can't be read or uploaded, nothing is posted."""
+        contents = [_read_file(f) for f in files]
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.CreateTopicRequest()
         req.group_id.CopyFrom(_convert.group_id(space_id, is_dm))
         await self._fill_text(req, text)
+        await self._upload(req, contents, space_id)
         req.local_id = _local_id()
         try:
             resp = await self._t.call("create_topic", req, gc.CreateTopicResponse)
@@ -240,12 +282,15 @@ class MessagesAPI:
         )
 
     async def reply(self, space_id: str, thread_id: str, text: str, *,
-                    is_dm: bool | None = None) -> SentMessage:
-        """Post `text` as a reply in a thread. Posts as you. Markup as in `send`."""
+                    is_dm: bool | None = None, files: Sequence[str | Path] = ()) -> SentMessage:
+        """Post `text` as a reply in a thread. Posts as you. Markup and `files`
+        as in `send`."""
+        contents = [_read_file(f) for f in files]
         is_dm = await self._spaces.resolve(space_id, is_dm)
         req = gc.CreateMessageRequest()
         req.parent_id.topic_id.CopyFrom(_convert.topic_id(space_id, thread_id, is_dm))
         await self._fill_text(req, text)
+        await self._upload(req, contents, space_id, thread_id)
         req.local_id = _local_id()
         try:
             resp = await self._t.call("create_message", req, gc.CreateMessageResponse)

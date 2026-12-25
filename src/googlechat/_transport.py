@@ -2,6 +2,7 @@
 and the web UI's JSON batchexecute calls."""
 
 import asyncio
+import base64
 import html
 import json
 import logging
@@ -11,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
-from google.protobuf.message import Message as ProtoMessage
+from google.protobuf.message import DecodeError, Message as ProtoMessage
 
 from ._proto import googlechat_pb2 as gc
 from .auth import parse_tokens
@@ -78,6 +79,10 @@ DOWNLOAD_HOST = "chat.usercontent.google.com"
 # A browser keeps these on chat.google.com. The download host refuses (403) a
 # request that carries both, but the link page needs them (live 2026-11-29).
 _CHAT_ONLY_COOKIES = frozenset({"OSID", "__Secure-OSID"})
+# Files sent with a message go here first. Protocol from purple-googlechat, mautrix-googlechat
+# and Parley, which all do the same (verified live 2026-12-25).
+_UPLOAD_URL = f"{BASE_URL}/uploads"
+_UPLOAD_TIMEOUT = httpx.Timeout(30, read=300)  # Google answers only once it stored the file
 # Drive files linked in a chat. Files too big to virus-scan get an HTML page
 # whose form ("Download anyway") must be sent back with its hidden fields
 # (uuid, at, confirm); confirm=t alone gets the page again (live 2026-12-10).
@@ -175,6 +180,32 @@ def _download_link(body: bytes) -> str:
     if parsed.scheme != "https" or parsed.host != DOWNLOAD_HOST:
         raise GoogleChatError(f"get_attachment_url: unexpected download host {parsed.host!r}")
     return url
+
+
+def _upload_link(r: httpx.Response) -> str:
+    """Where to PUT the file, from the reply to an upload's start request."""
+    url = r.headers.get("X-Goog-Upload-URL")
+    if not url:
+        raise GoogleChatError("message not sent: no upload link in the reply; Google changed it?")
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        raise GoogleChatError("message not sent: unreadable upload link; Google changed it?") from None
+    if parsed.scheme != "https" or parsed.host != "chat.google.com":  # it gets cookies and the file
+        raise GoogleChatError(f"message not sent: unexpected upload host {parsed.host!r}")
+    return url
+
+
+def _uploaded(body: bytes) -> gc.UploadMetadata:
+    """The finished upload in the PUT's reply: a base64 UploadMetadata."""
+    meta = gc.UploadMetadata()
+    try:
+        meta.ParseFromString(base64.b64decode(body))
+    except (ValueError, DecodeError):  # ValueError covers binascii.Error
+        meta.Clear()
+    if not meta.attachment_token:
+        raise GoogleChatError("message not sent: unreadable upload reply; Google changed it?")
+    return meta
 
 
 def _network_error(method: str, e: httpx.TransportError, retried: bool) -> NetworkError:
@@ -363,6 +394,50 @@ class Transport:
         if r.headers.get("content-type", "").startswith("text/html"):
             raise GoogleChatError("Drive sent a page again instead of the file; Google changed it?")
         return body
+
+    async def upload(self, name: str, content_type: str, data: bytes, *, group_id: str,
+                     topic_id: str | None = None) -> gc.UploadMetadata:
+        """Store a file for a message in a chat (and thread, for a reply). Returns
+        the metadata to attach to that message, unchanged; until it is attached
+        nobody sees the file.
+
+        1. POST the file's name, type and size; the reply's X-Goog-Upload-URL
+           header says where to put it.
+        2. PUT the bytes there; the reply describes the stored file.
+
+        Repeating this posts nothing, so it is retried like a read, always from
+        step 1: a link whose PUT failed may be used up.
+        """
+        params = {"group_id": group_id}
+        if topic_id:
+            params["topic_id"] = topic_id
+
+        async def once() -> tuple[httpx.Response, str]:
+            token, _ = await self._tokens()
+
+            async def request(method: str, url: str, command: str, headers: dict, **kwargs):
+                r = await self._http.request(method, url, follow_redirects=False, headers={
+                    "X-Framework-XSRF-Token": token, "X-Goog-Upload-Protocol": "resumable",
+                    "X-Goog-Upload-Command": command, **headers}, **kwargs)
+                self._sync_cookies()
+                if r.is_redirect:  # to the sign-in page
+                    raise SessionExpiredError(
+                        "message not sent: session rejected; run `gchat login`.")
+                return r
+
+            started = await request("POST", _UPLOAD_URL, "start", {
+                "X-Goog-Upload-Content-Length": str(len(data)),
+                "X-Goog-Upload-Content-Type": content_type,
+                "X-Goog-Upload-File-Name": name.encode(),  # httpx takes only ASCII text
+            }, params=params)
+            if started.is_error:
+                return started, token
+            return await request("PUT", _upload_link(started), "upload, finalize",
+                                 {"X-Goog-Upload-Offset": "0"}, content=data,
+                                 timeout=_UPLOAD_TIMEOUT), token
+
+        what = f"message not sent: upload of {name!r}"
+        return _uploaded(self._check(what, await self._send(what, once, retryable=True)))
 
     async def _get_once(self, request: httpx.Request) -> tuple[httpx.Response, str]:
         """Send one GET without the Origin header and without following redirects:

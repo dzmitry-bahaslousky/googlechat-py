@@ -243,6 +243,39 @@ def test_send_text_from_stdin_with_yes(fake):
     assert req.text_body == "multi\nline" and req.group_id.dm_id.dm_id == "D1"
 
 
+def test_send_with_a_file_names_it_in_the_question(fake, monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    fake.replies["create_topic"] = sent_reply()
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec")
+
+    no = gchat("send", "S1", "hi", "--file", str(spec), input="n\n")
+    assert "spec.md (6 bytes)" in no.output and no.exit_code == 1
+    assert not fake.requests("upload_start")
+
+    yes = gchat("send", "S1", "hi", "--file", str(spec), input="y\n")
+    assert yes.exit_code == 0, yes.output
+    assert fake.uploads[0][2] == b"# Spec"
+    assert len(fake.requests("create_topic")[0].annotations) == 1
+
+
+def test_reply_with_only_a_file_and_a_missing_file(fake, tmp_path):
+    fake.replies["create_message"] = gc.CreateMessageResponse()
+    missing = gchat("reply", "S1", "T1", "ok", "-f", str(tmp_path / "no.md"), "-y")
+    assert missing.exit_code == 2 and "does not exist" in missing.output
+    assert fake.calls == []
+
+    empty = tmp_path / "empty.md"
+    empty.touch()
+    r = gchat("reply", "S1", "T1", "ok", "-f", str(empty), "-y")
+    assert r.exit_code == 1 and "message not sent" in r.output and "Traceback" not in r.output
+
+    empty.write_text("x")
+    assert gchat("reply", "S1", "T1", "", "-f", str(empty), "-y").exit_code == 0
+    (req,) = fake.requests("create_message")
+    assert req.text_body == "" and len(req.annotations) == 1
+
+
 def test_reply_edit_delete_react(fake):
     fake.replies["create_message"] = gc.CreateMessageResponse()
     fake.replies["edit_message"] = gc.EditMessageResponse()
